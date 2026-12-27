@@ -140,3 +140,67 @@ def load_mhd_crc_16s():
         ('crc_zeller_results.tar.gz', 'crc_zeller', {'CRC', 'carcinoma'}, {'H', 'normal'}),
         ('crc_zhao_results.tar.gz', 'crc_zhao', {'CRC', 'carcinoma'}, {'H', 'normal'}),
     ])
+
+
+def load_siamcat_uc_wgs():
+    """Load 3 baseline-deduplicated Ulcerative Colitis WGS cohorts from SIAMCAT (Zenodo 4454489)."""
+    meta_zip = Path('data/stageC2/siamcat_cd/metadata.zip')
+    motus_zip = Path('data/stageC2/siamcat_cd/motus.zip')
+    cohorts = ('Franzosa_2019', 'HMP2', 'metaHIT')
+
+    raw_blocks = {}
+    all_taxa = set()
+    with zipfile.ZipFile(meta_zip) as zmeta, zipfile.ZipFile(motus_zip) as zmot:
+        for st in cohorts:
+            mfile = [n for n in zmeta.namelist() if n.endswith(f'meta_{st}.tsv') and not n.startswith('__')][0]
+            lines = zmeta.read(mfile).decode('utf-8', errors='replace').splitlines()
+            hdr = [h.strip('"') for h in lines[0].split('\t')]
+            seen_subj = set()
+            sample_y = {}
+            for l in lines[1:]:
+                parts = [p.strip('"') for p in l.split('\t')]
+                r = dict(zip(hdr, parts))
+                g = r.get('Group', '')
+                if g not in ('UC', 'CTR'):
+                    continue
+                sid = r.get('Subject_ID') or r.get('Individual_ID') or r.get('Sample_ID')
+                if sid in seen_subj:
+                    continue
+                seen_subj.add(sid)
+                sample_y[r['Sample_ID']] = 1.0 if g == 'UC' else -1.0
+
+            pfile = [n for n in zmot.namelist() if n.endswith(f'{st}_motus.tsv') and not n.startswith('__')][0]
+            plines = zmot.read(pfile).decode('utf-8', errors='replace').splitlines()
+            phdr = [h.strip('"') for h in plines[0].split('\t')]
+            # Detect whether header omits row-name column
+            first_p = plines[1].split('\t')
+            offset = 1 if len(first_p) == len(phdr) + 1 else 0
+            snames = phdr if offset == 1 else phdr[1:]
+            kept = [(i + 1, sn, sample_y[sn]) for i, sn in enumerate(snames) if sn in sample_y]
+            cidxs = [k[0] for k in kept]
+            y = np.array([k[2] for k in kept], dtype=np.float64)
+            tdict = {}
+            for l in plines[1:]:
+                parts = l.split('\t')
+                taxon = parts[0].strip('"')
+                vals = np.array([float(parts[c]) for c in cidxs], dtype=np.float64)
+                tdict[taxon] = vals
+                all_taxa.add(taxon)
+            raw_blocks[st] = (tdict, y)
+
+    taxa = sorted(all_taxa)
+    t_idx = {t: i for i, t in enumerate(taxa)}
+    blocks = {}
+    for st in cohorts:
+        tdict, y = raw_blocks[st]
+        mat = np.zeros((len(y), len(taxa)), dtype=np.float64)
+        for t, v in tdict.items():
+            mat[:, t_idx[t]] = v
+        # Ensure relative abundance scale
+        rs = mat.sum(axis=1, keepdims=True)
+        valid = rs[:, 0] > 0.0
+        mat = mat[valid] / rs[valid]
+        y_v = y[valid]
+        assert (y_v > 0).sum() >= 15 and (y_v < 0).sum() >= 15
+        blocks[st] = [(st, mat, y_v)]
+    return blocks, np.array(taxa, dtype=str), 'microbiome_sn'
