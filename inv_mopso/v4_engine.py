@@ -466,3 +466,26 @@ def run_sn_stab_sel(prep, rng, n_sub=30):
         tracker.evaluate(ranked[:k])
     p, _ = select_knee_v4(tracker.archive, use_fwc=False)
     return p
+
+
+def run_sn_greedy(prep):
+    """Selbal-style forward greedy self-normalizing builder (k <= 16)."""
+    pool = np.unique(np.concatenate([prep['pos_ranks'][:45], prep['neg_ranks'][:45], prep['anchor_ranks'][:30]]))
+    cur = list(np.unique(np.concatenate([prep['pos_ranks'][:2], prep['neg_ranks'][:2]])).astype(np.int32))
+    o0, _, _ = eval_sn_panel(prep, cur)
+    best_p = np.sort(np.array(cur, dtype=np.int32))
+    best_sc = 0.6 * o0[0] + 0.4 * o0[1]
+    while len(cur) < K_MAX:
+        cf, cs = None, 1e9
+        for f in pool:
+            fi = int(f)
+            if fi in cur: continue
+            o, _, _ = eval_sn_panel(prep, cur + [fi])
+            sc = 0.6 * o[0] + 0.4 * o[1]
+            if sc < cs: cs, cf = sc, fi
+        if cf is None: break
+        cur.append(cf)
+        if cs < best_sc - 1e-4:
+            best_sc = cs; best_p = np.sort(np.array(cur, dtype=np.int32))
+        else: break
+    return best_p
