@@ -1,0 +1,15 @@
+cff-version: 1.2.0
+message: "Please cite this software when using the implementation."
+type: software
+title: "Selecting self-normalizing biomarker panels across blood transcriptomic and gut microbiome studies"
+authors:
+  - family-names: Ampah-Mensah
+    given-names: Richmond
+    affiliation: Universitas Muhammadiyah Semarang
+    email: richmond.a.m@unimus.ac.id
+license: MIT
+keywords:
+  - transcriptomics
+  - microbiome
+  - feature selection
+  - particle swarm optimization
