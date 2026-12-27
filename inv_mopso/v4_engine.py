@@ -98,3 +98,275 @@ def solve_lasso_converged(x, y, alphas):
             if max_it == 2000000:
                 raise
     raise ArithmeticError('LASSO path did not converge')
+
+
+def prepare_v4_split(blocks_dict, train_names, model, mode):
+    """Strictly training-only eligibility, pre-log, screening statistics, and inner LOCO folds."""
+    raw_all = np.concatenate([xr for b in train_names for _, xr, _ in blocks_dict[b]], axis=0)
+    fill = None
+    if mode == 'microbiome_sn':
+        prev = (raw_all > 0.0).mean(axis=0)
+        sd_raw = raw_all.std(axis=0)
+        feat_mask = np.flatnonzero((prev >= 0.05) & (sd_raw > 1e-12))
+    elif mode == 'expr_sn':
+        complete = np.isfinite(raw_all).all(axis=0)
+        sd_raw = np.zeros(raw_all.shape[1])
+        sd_raw[complete] = raw_all[:, complete].std(axis=0)
+        nz = np.flatnonzero(sd_raw > 1e-8)
+        top_k = min(1000, len(nz))
+        feat_mask = np.sort(nz[np.argpartition(sd_raw[nz], -top_k)[-top_k:]])
+        fill = np.median(raw_all[:, feat_mask], axis=0)
+    else:  # synth_sn (keep all P=1024 features)
+        feat_mask = np.arange(raw_all.shape[1], dtype=np.intp)
+
+    p_eff = len(feat_mask)
+    tr_blocks = []
+    for b in train_names:
+        subs = []
+        for sn, xr, y in blocks_dict[b]:
+            xm = xr[:, feat_mask]
+            if mode == 'microbiome_sn':
+                xm = np.log(np.maximum(xm, 0.0) + 1e-6)
+            elif mode == 'expr_sn':
+                xm = np.where(np.isfinite(xm), xm, fill)
+            subs.append((sn, xm, y))
+        tr_blocks.append((b, subs))
+
+    x_full_raw = np.concatenate([sx for _, subs in tr_blocks for _, sx, _ in subs], axis=0)
+    y_full = np.concatenate([sy for _, subs in tr_blocks for _, _, sy in subs], axis=0)
+
+    # Full-profile row-centered matrices (used ONLY for training-time univariate/L1 screening and full_all_oracle)
+    x_full_rc = x_full_raw - x_full_raw.mean(axis=1, keepdims=True)
+    mu_rc = x_full_rc.mean(axis=0)
+    sd_rc = x_full_rc.std(axis=0)
+    safe_sd_rc = np.where(sd_rc > 1e-12, sd_rc, 1.0)
+    x_all_std = (x_full_rc - mu_rc) / safe_sd_rc
+    corr = np.abs((x_all_std.T @ x_all_std) / len(x_all_std))
+    np.fill_diagonal(corr, 0.0)
+
+    # Signed block rankings and consistency
+    signed_rank_blocks, signed_eff_blocks, block_means = [], [], []
+    for _, subs in tr_blocks:
+        sub_sr, sub_eff = [], []
+        for _, sx, sy in subs:
+            z = sx - sx.mean(axis=1, keepdims=True)
+            eff = 2.0 * V3.auc_batch(z.T, sy) - 1.0
+            ab = np.abs(eff)
+            gt = (ab[:, None] > ab[None, :]).sum(axis=1)
+            eq = (ab[:, None] == ab[None, :]).sum(axis=1)
+            rk = 1.0 + gt + 0.5 * (eq - 1.0)
+            sub_sr.append(rk * np.sign(eff))
+            sub_eff.append(eff)
+        signed_rank_blocks.append(np.mean(sub_sr, axis=0))
+        signed_eff_blocks.append(np.mean(sub_eff, axis=0))
+        block_means.append(np.concatenate([sx for _, sx, _ in subs], axis=0).mean(axis=0))
+
+    ranks = np.argsort(-np.abs(np.mean(signed_rank_blocks, axis=0)), kind='stable')
+    signed_eff_arr = np.array(signed_eff_blocks)
+    mean_eff = signed_eff_arr.mean(axis=0)
+    std_eff = signed_eff_arr.std(axis=0)
+    cons_eff = mean_eff / (std_eff + 0.15)
+    pos_ranks = np.argsort(-cons_eff, kind='stable')
+    neg_ranks = np.argsort(cons_eff, kind='stable')
+    abs_cons_ranks = np.argsort(-np.abs(cons_eff), kind='stable')
+
+    blk_shift = np.std(np.array(block_means), axis=0)
+    anchor_score = np.abs(mean_eff) + 0.5 * (blk_shift / (np.median(blk_shift) + 1e-8))
+    if mode == 'microbiome_sn':
+        prev_m = (raw_all[:, feat_mask] > 0.0).mean(axis=0)
+        anchor_score = anchor_score + 2.0 * (1.0 - prev_m)
+    anchor_ranks = np.argsort(anchor_score, kind='stable')
+
+    # Raw-scale signed correlation for ratio/suppressor partner discovery
+    xm_c = x_full_raw - x_full_raw.mean(axis=0)
+    xm_sd = xm_c.std(axis=0)
+    xm_std = xm_c / np.where(xm_sd > 1e-12, xm_sd, 1.0)
+    raw_corr = (xm_std.T @ xm_std) / len(xm_std)
+    np.fill_diagonal(raw_corr, 0.0)
+    ratio_partners = []
+    for f in range(p_eff):
+        row = raw_corr[f]
+        cand = np.flatnonzero(row >= 0.40)
+        if len(cand) > 0:
+            score = row[cand] * (1.0 + np.maximum(0.0, -np.sign(mean_eff[f]) * mean_eff[cand] * 3.0))
+            cand = cand[np.argsort(-score, kind='stable')[:8]]
+        ratio_partners.append(cand)
+
+    folds = []
+    for j, (_, subs) in enumerate(tr_blocks):
+        tx = np.concatenate([sx for k, (_, osb) in enumerate(tr_blocks) if k != j for _, sx, _ in osb], axis=0)
+        ty = np.concatenate([sy for k, (_, osb) in enumerate(tr_blocks) if k != j for _, _, sy in osb], axis=0)
+        folds.append((tx, ty, subs))
+
+    return dict(
+        model=model, mode=mode, p_eff=p_eff, feat_mask=feat_mask, fill=fill,
+        tr_blocks=tr_blocks, folds=folds, x_full_raw=x_full_raw, y_full=y_full,
+        x_all_std=x_all_std, mu_rc=mu_rc, sd_rc=safe_sd_rc, corr=corr,
+        ranks=ranks, pos_ranks=pos_ranks, neg_ranks=neg_ranks, abs_cons_ranks=abs_cons_ranks,
+        anchor_ranks=anchor_ranks, ratio_partners=ratio_partners, mean_eff=mean_eff,
+    )
+
+
+def eval_sn_panel(prep, panel):
+    """Evaluate a self-normalizing panel on inner LOCO folds using smooth cohort-balanced risk + FWC."""
+    idx = np.asarray(panel, dtype=np.intp)
+    folds = prep['folds']
+    model = prep['model']
+    m_folds = len(folds)
+    k = len(idx)
+    aucs = np.empty(m_folds, dtype=np.float64)
+    losses = np.empty(m_folds, dtype=np.float64)
+
+    if model == 'hinge_ridge':
+        w_mat = np.empty((m_folds, k, 2), dtype=np.float64)
+        for m, (tx, ty, val_subs) in enumerate(folds):
+            x_sn = sn_norm_prelogged(tx[:, idx])
+            mu = x_sn.mean(axis=0); sd = x_sn.std(axis=0)
+            safe_sd = np.where(sd > 1e-12, sd, 1.0)
+            w, b0 = fit_hinge_ridge_bal((x_sn - mu) / safe_sd, ty, lam=LAM_HINGE)
+            w_mat[m, :, 0] = w[:k]; w_mat[m, :, 1] = w[k:]
+            sub_a, sub_l = [], []
+            for _, vx, vy in val_subs:
+                vx_std = (sn_norm_prelogged(vx[:, idx]) - mu) / safe_sd
+                sc = rowdot(V3.hinge_expand(vx_std), w) + b0
+                sub_a.append(V3.auc_1d(sc, vy))
+                p_pos = np.mean((np.clip(sc[vy > 0], -2.0, 2.0) - 1.0) ** 2)
+                p_neg = np.mean((np.clip(sc[vy < 0], -2.0, 2.0) + 1.0) ** 2)
+                sub_l.append(0.25 * (p_pos + p_neg))
+            aucs[m] = float(np.mean(sub_a)); losses[m] = float(np.mean(sub_l))
+        w_mean = w_mat.mean(axis=0)
+        mean_norm = np.linalg.norm(w_mean, axis=1)
+        se_jack = np.sqrt(((m_folds - 1.0) / m_folds) * np.sum((w_mat - w_mean[None, :, :]) ** 2, axis=(0, 2)))
+        t_stat = mean_norm / (se_jack + 0.05)
+        stab = t_stat / (1.0 + t_stat)
+    else:
+        w_mat = np.empty((m_folds, k), dtype=np.float64)
+        for m, (tx, ty, val_subs) in enumerate(folds):
+            x_sn = sn_norm_prelogged(tx[:, idx])
+            mu = x_sn.mean(axis=0); sd = x_sn.std(axis=0)
+            safe_sd = np.where(sd > 1e-12, sd, 1.0)
+            w, b0 = fit_logreg_bal((x_sn - mu) / safe_sd, ty, lam=LAM_LOGREG, max_iter=8)
+            w_mat[m] = w
+            sub_a, sub_l = [], []
+            for _, vx, vy in val_subs:
+                vx_std = (sn_norm_prelogged(vx[:, idx]) - mu) / safe_sd
+                eta = np.clip(rowdot(vx_std, w) + b0, -15.0, 15.0)
+                sub_a.append(V3.auc_1d(eta, vy))
+                pr = 1.0 / (1.0 + np.exp(-eta))
+                l_pos = -np.mean(np.log(np.clip(pr[vy > 0], 1e-6, 1.0)))
+                l_neg = -np.mean(np.log(np.clip(1.0 - pr[vy < 0], 1e-6, 1.0)))
+                sub_l.append(0.5 * (l_pos + l_neg) / np.log(2.0))
+            aucs[m] = float(np.mean(sub_a)); losses[m] = float(np.mean(sub_l))
+        w_mean = w_mat.mean(axis=0)
+        se_jack = np.sqrt(((m_folds - 1.0) / m_folds) * np.sum((w_mat - w_mean[None, :]) ** 2, axis=0))
+        t_stat = np.abs(w_mean) / (se_jack + 0.05)
+        stab = t_stat / (1.0 + t_stat)
+
+    comb = 0.5 * losses + 0.5 * (1.0 - aucs)
+    obj = np.array([float(comb.mean()), float(comb.max()), float(k)], dtype=np.float64)
+    return obj, aucs, stab
+
+
+def evaluate_sn_panel_outer(prep, outer_subs, panel):
+    """Strictly self-normalizing outer test evaluation (ONLY k selected columns touched!)."""
+    idx = np.asarray(panel, dtype=np.intp)
+    mode, model = prep['mode'], prep['model']
+    feat_mask, fill = prep['feat_mask'], prep['fill']
+    x_sn = sn_norm_prelogged(prep['x_full_raw'][:, idx])
+    mu = x_sn.mean(axis=0); sd = x_sn.std(axis=0)
+    safe_sd = np.where(sd > 1e-12, sd, 1.0)
+    x_std = (x_sn - mu) / safe_sd
+
+    if model == 'hinge_ridge':
+        w, b0 = fit_hinge_ridge_bal(x_std, prep['y_full'], lam=LAM_HINGE)
+    else:
+        w, b0 = fit_logreg_bal(x_std, prep['y_full'], lam=LAM_LOGREG, max_iter=12)
+
+    fill_sub = None if fill is None else fill[idx]
+    aucs, baccs, accs, subgroups = [], [], [], []
+    for sn, xr, ty in outer_subs:
+        raw_k = xr[:, feat_mask[idx]]
+        xt = (sub_transform_raw(raw_k, mode, fill_sub) - mu) / safe_sd
+        if model == 'hinge_ridge':
+            sc = rowdot(V3.hinge_expand(xt), w) + b0
+        else:
+            sc = 1.0 / (1.0 + np.exp(-np.clip(rowdot(xt, w) + b0, -20.0, 20.0))) - 0.5
+        aucs.append(V3.auc_1d(sc, ty))
+        baccs.append(V3.bal_acc_1d(sc, ty, thresh=0.0))
+        accs.append(float((np.where(sc >= 0.0, 1.0, -1.0) == ty).mean()))
+        subgroups.append(dict(name=sn, score=sc.tolist(), y=ty.tolist()))
+
+    return dict(
+        auroc=float(np.mean(aucs)), bal_acc=float(np.mean(baccs)), acc=float(np.mean(accs)),
+        k=int(len(idx)), panel=idx.tolist(), subgroups=subgroups,
+    )
+
+
+def evaluate_full_all_oracle(prep, outer_subs):
+    """Unconstrained full-profile oracle (requires measuring ALL p_eff features at test time)."""
+    mode, model = prep['mode'], prep['model']
+    feat_mask, fill = prep['feat_mask'], prep['fill']
+    mu, sd = prep['mu_rc'], prep['sd_rc']
+    if model == 'hinge_ridge':
+        w, b0 = fit_hinge_ridge_bal(prep['x_all_std'], prep['y_full'], lam=LAM_HINGE)
+    else:
+        w, b0 = fit_logreg_bal(prep['x_all_std'], prep['y_full'], lam=LAM_LOGREG, max_iter=12)
+
+    aucs, baccs, accs, subgroups = [], [], [], []
+    for sn, xr, ty in outer_subs:
+        xm = xr[:, feat_mask]
+        xt = (sub_transform_raw(xm, mode, fill) - mu) / sd
+        if model == 'hinge_ridge':
+            sc = rowdot(V3.hinge_expand(xt), w) + b0
+        else:
+            sc = 1.0 / (1.0 + np.exp(-np.clip(rowdot(xt, w) + b0, -20.0, 20.0))) - 0.5
+        aucs.append(V3.auc_1d(sc, ty))
+        baccs.append(V3.bal_acc_1d(sc, ty, thresh=0.0))
+        accs.append(float((np.where(sc >= 0.0, 1.0, -1.0) == ty).mean()))
+        subgroups.append(dict(name=sn, score=sc.tolist(), y=ty.tolist()))
+    return dict(
+        auroc=float(np.mean(aucs)), bal_acc=float(np.mean(baccs)), acc=float(np.mean(accs)),
+        k=int(prep['p_eff']), panel=list(range(prep['p_eff'])), subgroups=subgroups,
+    )
+
+
+def select_knee_v4(archive, use_fwc=True):
+    arr = np.array(archive.objs, dtype=np.float64)
+    lo = arr.min(axis=0); hi = arr.max(axis=0)
+    span = np.where((hi - lo) > 1e-6, hi - lo, 1.0)
+    norm = (arr - lo) / span
+    dist = norm[:, 0] ** 2 + norm[:, 1] ** 2 + K_PEN * (norm[:, 2] ** 2)
+    if use_fwc and len(arr) >= 3:
+        ks = arr[:, 2]; ms = np.array(archive.mean_stabs, dtype=np.float64)
+        if np.std(ks) > 1e-6:
+            slope = np.cov(ks, ms, ddof=0)[0, 1] / np.var(ks)
+            resid = ms - (ms.mean() + slope * (ks - ks.mean()))
+        else:
+            resid = ms - ms.mean()
+        r_lo, r_hi = float(resid.min()), float(resid.max())
+        r_norm = (resid - r_lo) / ((r_hi - r_lo) if (r_hi - r_lo) > 1e-6 else 1.0)
+        dist = dist + 0.05 * ((1.0 - r_norm) ** 2)
+    order = np.lexsort((arr[:, 2], arr[:, 0], arr[:, 1], dist))
+    i = int(order[0])
+    return archive.panels[i].copy(), archive.objs[i].copy()
+
+
+class SNTracker:
+    def __init__(self, prep, budget=BUDGET):
+        self.prep = prep; self.budget = budget
+        self.cache = {}; self.archive = V3.Archive(cap=72); self.evals = 0
+
+    def evaluate(self, panel):
+        p = np.sort(np.unique(np.asarray(panel, dtype=np.int32)))
+        key = p.tobytes()
+        if key in self.cache:
+            return self.cache[key], False
+        obj, aucs, stab = eval_sn_panel(self.prep, p)
+        self.cache[key] = (obj, aucs, stab)
+        self.evals += 1
+        self.archive.add(p, obj, stab)
+        return (obj, aucs, stab), True
+
+    @property
+    def done(self):
+        return self.evals >= self.budget
