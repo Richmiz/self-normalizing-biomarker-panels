@@ -1,0 +1,121 @@
+[
+  {
+    "path": "data/stageC2/icb_rnaseq/merged_expr.tsv",
+    "record": 7459023,
+    "license": "cc-by-4.0",
+    "bytes": 330125041,
+    "sha256": "01ecec2a4fc01a58ddc1066b06f6c3b34dd71307143c5f81829cd64123ec32f1"
+  },
+  {
+    "path": "data/stageC2/icb_rnaseq/merged_metadata.tsv",
+    "record": 7459023,
+    "license": "cc-by-4.0",
+    "bytes": 290844,
+    "sha256": "acc5dd54867d964d42e4f7ceba5239cae01ed50aa6d3aa62ea6289ce5f418ad5"
+  },
+  {
+    "path": "data/stageC2/siamcat_cd/metadata.zip",
+    "record": 4454489,
+    "license": "cc-by-4.0",
+    "bytes": 138759,
+    "sha256": "1500cb6054dc75f2dbe422dbe8ffcba7c68f5aabe37a9ee0876f6b29a3f2fc2e"
+  },
+  {
+    "path": "data/stageC2/siamcat_cd/motus.zip",
+    "record": 4454489,
+    "license": "cc-by-4.0",
+    "bytes": 9474223,
+    "sha256": "9e89d22bf6d6c83270f9e21dbf0d42cc4584eaa4c94f63487c19dee402d9ba25"
+  },
+  {
+    "path": "data/v4_prospective/blood_tb_tx/expr_merged_v4_8cohorts.parquet",
+    "record": 25142307,
+    "license": "cc-by-4.0",
+    "bytes": 160153184,
+    "sha256": "a412c6f047d5ea3a749294ec31cff985f89fbf39e32774ccf60c5fd10bf71310"
+  },
+  {
+    "path": "data/v4_prospective/blood_tb_tx/tb_sample_labels_v4_withexpr.csv",
+    "record": 25142307,
+    "license": "cc-by-4.0",
+    "bytes": 329424,
+    "sha256": "c01554df8ff5ef9edf393b29cb3112a87f69eadc6af3bf70e319ad7a8eeb6a73"
+  },
+  {
+    "path": "data/v4_prospective/microbiomehd_16s/crc_baxter_results.tar.gz",
+    "record": 840333,
+    "license": "cc-by-nc-4.0",
+    "bytes": 17764550,
+    "sha256": "4f2d8de122caf4af67c804b990d5eb2e85b2842460b7f41d2eaf5f53639095f2"
+  },
+  {
+    "path": "data/v4_prospective/microbiomehd_16s/crc_xiang_results.tar.gz",
+    "record": 840333,
+    "license": "cc-by-nc-4.0",
+    "bytes": 200435,
+    "sha256": "af7434722523866495e5c3620bf3785fddd73af035292e152245b6b5f2b7719e"
+  },
+  {
+    "path": "data/v4_prospective/microbiomehd_16s/crc_zackular_results.tar.gz",
+    "record": 840333,
+    "license": "cc-by-nc-4.0",
+    "bytes": 7544210,
+    "sha256": "0ca66c16a91b3ed7ca79bd48d5cf8f8d5a91eb3de898d5f883b19be1ab2bb7f4"
+  },
+  {
+    "path": "data/v4_prospective/microbiomehd_16s/crc_zeller_results.tar.gz",
+    "record": 840333,
+    "license": "cc-by-nc-4.0",
+    "bytes": 11826190,
+    "sha256": "a513dc25df932ae33fac013ea1a1781ce509585fbc10c75668e3c81ac9695cac"
+  },
+  {
+    "path": "data/v4_prospective/microbiomehd_16s/crc_zhao_results.tar.gz",
+    "record": 840333,
+    "license": "cc-by-nc-4.0",
+    "bytes": 190165,
+    "sha256": "44ff1b4f87a0a20814035dfbefceea29647785cd0cd313b91b29fc67fcc926b9"
+  },
+  {
+    "path": "data/v4_prospective/microbiomehd_16s/ibd_alm_results.tar.gz",
+    "record": 840333,
+    "license": "cc-by-nc-4.0",
+    "bytes": 5033942,
+    "sha256": "cfd73596bac430866904278ad344d1fd46df94bb88d95c36425a9229a931a64f"
+  },
+  {
+    "path": "data/v4_prospective/microbiomehd_16s/ibd_engstrand_maxee_results.tar.gz",
+    "record": 840333,
+    "license": "cc-by-nc-4.0",
+    "bytes": 1695498,
+    "sha256": "47b2d2c18044f553aa092009aa213fa308cfec21be6b4f1b9d15e34ee7f5de0e"
+  },
+  {
+    "path": "data/v4_prospective/microbiomehd_16s/ibd_gevers_2014_results.tar.gz",
+    "record": 840333,
+    "license": "cc-by-nc-4.0",
+    "bytes": 13326306,
+    "sha256": "aa0b98462931a1cd1e64c47d98b95e48c74492b398c7c0c6b461f8debb157376"
+  },
+  {
+    "path": "data/v4_prospective/microbiomehd_16s/ibd_huttenhower_results.tar.gz",
+    "record": 840333,
+    "license": "cc-by-nc-4.0",
+    "bytes": 867729,
+    "sha256": "59b51a350e1c69b3b2b50d58131135f7aaa324c13b3367a1557d7a8a0f7c7896"
+  },
+  {
+    "path": "data/Metadata.all.samples.tsv",
+    "record": 20310630,
+    "license": "cc-by-4.0",
+    "bytes": 1012283,
+    "sha256": "00d6df5f2b1993b2bdf26e2a79d48ef94a77f7212c3dac1d4295cbd807214ec6"
+  },
+  {
+    "path": "data/Relab.all.samples.tsv",
+    "record": 20310630,
+    "license": "cc-by-4.0",
+    "bytes": 88076540,
+    "sha256": "9e1d657813609438b059814fa17c241694e439050a155fa701995d9ded636183"
+  }
+]
