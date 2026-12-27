@@ -415,3 +415,54 @@ def build_sn_init(prep, rng):
             if f not in chosen: chosen.append(f)
         add(chosen)
     return panels[:N_POP]
+
+
+def run_sn_lasso(prep):
+    x = prep['x_all_std']
+    y = prep['y_full'] - float(prep['y_full'].mean())
+    n = len(y)
+    a_max = float(np.max(np.abs((x.T @ y) / n)))
+    alphas = np.geomspace(max(a_max * 0.90, 1e-3), max(a_max * 0.05, 1e-4), 22)
+    tracker = SNTracker(prep, budget=100)
+    for w in solve_lasso_converged(x, y, alphas):
+        nz = np.flatnonzero(np.abs(w) > 1e-6)
+        if len(nz) >= K_MIN:
+            if len(nz) > K_MAX:
+                nz = nz[np.argsort(-np.abs(w[nz]), kind='stable')[:K_MAX]]
+            tracker.evaluate(nz)
+    if tracker.evals == 0:
+        tracker.evaluate(V3.static_prune(prep['ranks'], prep['corr'], 16))
+    p, _ = select_knee_v4(tracker.archive, use_fwc=False)
+    return p
+
+
+def run_sn_stab_sel(prep, rng, n_sub=30):
+    x_full = prep['x_all_std']
+    y_full = prep['y_full'] - float(prep['y_full'].mean())
+    n, p_eff = x_full.shape
+    xy_full = np.abs((x_full.T @ y_full) / n)
+    m_screen = min(p_eff, 256)
+    screen_idx = np.sort(np.argpartition(xy_full, -m_screen)[-m_screen:])
+    xs_all = x_full[:, screen_idx]
+
+    sel_counts = np.zeros((10, m_screen), dtype=np.float64)
+    half_n = n // 2
+    for _ in range(n_sub):
+        sub_rows = rng.choice(n, size=half_n, replace=False)
+        rw = rng.uniform(0.5, 1.0, size=m_screen)
+        xs = xs_all[sub_rows] * rw[None, :]
+        xs -= xs.mean(axis=0)
+        ys = y_full[sub_rows]
+        ys = ys - float(ys.mean())
+        a_max = float(np.max(np.abs((xs.T @ ys) / half_n)))
+        alphas = np.geomspace(max(a_max * 0.85, 1e-3), max(a_max * 0.12, 1e-4), 10)
+        for ai, w in enumerate(solve_lasso_converged(xs, ys, alphas)):
+            sel_counts[ai] += (np.abs(w) > 1e-5)
+
+    max_prob = (sel_counts / float(n_sub)).max(axis=0)
+    ranked = screen_idx[np.argsort(-max_prob, kind='stable')]
+    tracker = SNTracker(prep, budget=100)
+    for k in range(K_MIN, min(K_MAX, len(ranked)) + 1, 2):
+        tracker.evaluate(ranked[:k])
+    p, _ = select_knee_v4(tracker.archive, use_fwc=False)
+    return p
