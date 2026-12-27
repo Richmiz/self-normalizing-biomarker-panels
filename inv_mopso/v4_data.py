@@ -204,3 +204,19 @@ def load_siamcat_uc_wgs():
         assert (y_v > 0).sum() >= 15 and (y_v < 0).sum() >= 15
         blocks[st] = [(st, mat, y_v)]
     return blocks, np.array(taxa, dtype=str), 'microbiome_sn'
+
+
+def load_dev_wgs(dom):
+    """Load exact cached CRC or CD WGS arrays from V3r (development reference only)."""
+    v3_root = Path('runs/inv_mopso_v3_corrected')
+    x = np.load(v3_root / f'{dom}_x.npy')
+    y = np.load(v3_root / f'{dom}_y.npy')
+    tags = np.load(v3_root / f'{dom}_tags.npy')
+    names = np.load(v3_root / f'{dom}_names.npy')
+    blocks = {}
+    i = 0
+    for b, s, n in tags:
+        j = i + int(n)
+        blocks.setdefault(str(b), []).append((str(s), x[i:j].copy(), y[i:j].copy()))
+        i = j
+    return blocks, names, 'microbiome_sn'
