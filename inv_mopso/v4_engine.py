@@ -489,3 +489,169 @@ def run_sn_greedy(prep):
             best_sc = cs; best_p = np.sort(np.array(cur, dtype=np.int32))
         else: break
     return best_p
+
+
+def _mutate_sn(panel, rng, prep, balance_aware=True, archive_feats=None, stab=None):
+    p = list(panel)
+    eff = prep['mean_eff']
+    pool = np.unique(np.concatenate([prep['pos_ranks'][:45], prep['neg_ranks'][:45], prep['anchor_ranks'][:20]]))
+    partners = prep['ratio_partners']
+
+    def drop_idx(excl=None):
+        cands = [i for i, f in enumerate(p) if f != excl]
+        if stab is not None and len(stab) == len(p) and rng.random() < 0.70:
+            order = np.argsort([stab[i] for i in cands], kind='stable')
+            return int(cands[order[0 if (len(order) == 1 or rng.random() < 0.75) else 1]])
+        return int(rng.choice(cands))
+
+    if balance_aware:
+        sgn_mean = float(np.mean(np.sign(eff[p])))
+        if abs(sgn_mean) > 0.50 and rng.random() < 0.45:
+            opp_pool = prep['neg_ranks'][:40] if sgn_mean > 0 else prep['pos_ranks'][:40]
+            cands = [int(c) for c in opp_pool if c not in p]
+            if cands:
+                b = int(rng.choice(cands[:20]))
+                if len(p) < K_MAX and rng.random() < 0.55: p.append(b)
+                else: p[drop_idx()] = b
+                return np.sort(np.array(p, dtype=np.int32))
+        elif rng.random() < 0.25:
+            a = int(rng.choice(p))
+            cands = [int(c) for c in partners[a] if c not in p]
+            if cands:
+                b = int(rng.choice(cands))
+                if len(p) < K_MAX and rng.random() < 0.55: p.append(b)
+                else: p[drop_idx(excl=a)] = b
+                return np.sort(np.array(p, dtype=np.int32))
+
+    act = rng.random()
+    if act < 0.25 and len(p) < K_MAX:
+        src = archive_feats if (archive_feats is not None and len(archive_feats) > 0 and rng.random() < 0.45) else pool
+        for _ in range(10):
+            f = int(rng.choice(src))
+            if f not in p: p.append(f); break
+    elif act < 0.40 and len(p) > K_MIN:
+        p.pop(drop_idx())
+    else:
+        di = drop_idx()
+        src = archive_feats if (archive_feats is not None and len(archive_feats) > 0 and rng.random() < 0.45) else pool
+        for _ in range(10):
+            f = int(rng.choice(src))
+            if f not in p: p[di] = f; break
+    return np.sort(np.unique(np.array(p, dtype=np.int32)))
+
+
+def run_sn_vlpso(prep, init_panels, rng, budget=BUDGET):
+    """Variable-Length PSO (Tran et al., IEEE TEVC 2019) adapted identically to self-normalizing k <= 16."""
+    tracker = SNTracker(prep, budget=budget)
+    p_eff = prep['p_eff']
+    pool = np.unique(np.concatenate([prep['pos_ranks'][:45], prep['neg_ranks'][:45], prep['anchor_ranks'][:20]]))
+    div_caps = [min(p_eff, max(32, int(round(p_eff * f)))) for f in (0.15, 0.35, 0.65, 1.0)]
+    order_rank = prep['abs_cons_ranks']
+
+    pos = np.zeros((N_POP, p_eff), dtype=np.float64)
+    vel = np.zeros((N_POP, p_eff), dtype=np.float64)
+    div_id = np.array([i % len(div_caps) for i in range(N_POP)], dtype=np.int32)
+    pbest_pos = np.zeros((N_POP, p_eff), dtype=np.float64)
+    pbest_sc = np.full(N_POP, np.inf)
+    pbest_p = [None] * N_POP
+    gbest_sc = np.inf; gbest_p = None; gbest_pos = None
+
+    def sc_fn(o): return 0.6 * float(o[0]) + 0.4 * float(o[1]) + 0.002 * float(o[2])
+
+    for i, p in enumerate(init_panels):
+        (obj, _, _), _ = tracker.evaluate(p)
+        pos[i, p] = 0.70 + rng.uniform(-0.10, 0.10, size=len(p))
+        sc = sc_fn(obj)
+        pbest_pos[i] = pos[i].copy(); pbest_sc[i] = sc; pbest_p[i] = p.copy()
+        if sc < gbest_sc:
+            gbest_sc = sc; gbest_p = p.copy(); gbest_pos = pos[i].copy()
+
+    while not tracker.done:
+        w_in = 0.70 - 0.35 * (tracker.evals / float(budget))
+        for i in range(N_POP):
+            if tracker.done: break
+            cap = div_caps[div_id[i]]
+            allowed = order_rank[:cap]
+            # Exemplar tournament among particles with at least same division
+            a_i, b_i = int(rng.integers(0, N_POP)), int(rng.integers(0, N_POP))
+            ex_i = a_i if pbest_sc[a_i] <= pbest_sc[b_i] else b_i
+            ex_pos = pbest_pos[ex_i]
+            vel[i, allowed] = np.clip(w_in * vel[i, allowed] + 1.494 * rng.random(len(allowed)) * (ex_pos[allowed] - pos[i, allowed]) + 1.494 * rng.random(len(allowed)) * (gbest_pos[allowed] - pos[i, allowed]), -0.8, 0.8)
+            pos[i] *= 0.90
+            pos[i, allowed] = np.clip(pos[i, allowed] + vel[i, allowed], -0.5, 2.0)
+            kt = int(np.clip(len(gbest_p) + int(rng.integers(-2, 3)), K_MIN, K_MAX))
+            cand = np.sort(allowed[np.argpartition(pos[i, allowed], -kt)[-kt:]].astype(np.int32))
+            if cand.tobytes() in tracker.cache:
+                for _ in range(6):
+                    cand = _mutate_sn(cand, rng, prep, balance_aware=False)
+                    if cand.tobytes() not in tracker.cache: break
+            (obj, _, _), _ = tracker.evaluate(cand)
+            sc = sc_fn(obj)
+            if sc < pbest_sc[i]:
+                pbest_sc[i] = sc; pbest_p[i] = cand.copy(); pbest_pos[i] = pos[i].copy()
+                if sc < gbest_sc:
+                    gbest_sc = sc; gbest_p = cand.copy(); gbest_pos = pos[i].copy()
+    return tracker, gbest_p
+
+
+def run_sn_nsga2(prep, init_panels, rng, budget=BUDGET):
+    tracker = SNTracker(prep, budget=budget)
+    pop_p, pop_o = [], []
+    for p in init_panels:
+        (obj, _, _), _ = tracker.evaluate(p)
+        pop_p.append(p.copy()); pop_o.append(obj.copy())
+
+    def nds(objs):
+        n = len(objs)
+        S = [[] for _ in range(n)]; nd = np.zeros(n, dtype=np.int32); rk = np.zeros(n, dtype=np.int32); frs = [[]]
+        for i in range(n):
+            for j in range(n):
+                if i == j: continue
+                if V3.dominates(objs[i], objs[j]): S[i].append(j)
+                elif V3.dominates(objs[j], objs[i]): nd[i] += 1
+            if nd[i] == 0: frs[0].append(i)
+        idx = 0
+        while frs[idx]:
+            nxt = []
+            for i in frs[idx]:
+                for j in S[i]:
+                    nd[j] -= 1
+                    if nd[j] == 0: rk[j] = idx + 1; nxt.append(j)
+            idx += 1; frs.append(nxt)
+        return frs[:-1], rk
+
+    while not tracker.done:
+        arr_o = np.array(pop_o)
+        frs, rks = nds(arr_o)
+        cd = np.zeros(len(pop_p), dtype=np.float64)
+        for fr in frs:
+            if fr: cd[fr] = V3.crowding_distance(arr_o[fr])
+        def tourn():
+            a, b = int(rng.integers(0, len(pop_p))), int(rng.integers(0, len(pop_p)))
+            return (a if rks[a] < rks[b] else b) if rks[a] != rks[b] else (a if cd[a] >= cd[b] else b)
+        off_p, off_o = [], []
+        for _ in range(N_POP):
+            if tracker.done: break
+            pa, pb = pop_p[tourn()], pop_p[tourn()]
+            union = np.union1d(pa, pb)
+            kt = int(np.clip(round(0.5 * (len(pa) + len(pb))) + int(rng.integers(-2, 3)), K_MIN, K_MAX))
+            child = np.sort(rng.choice(union, size=kt, replace=False)) if len(union) >= kt else union.copy()
+            child = _mutate_sn(child, rng, prep, balance_aware=False)
+            for _ in range(6):
+                if child.tobytes() not in tracker.cache: break
+                child = _mutate_sn(child, rng, prep, balance_aware=False)
+            (obj, _, _), _ = tracker.evaluate(child)
+            off_p.append(child); off_o.append(obj)
+        comb_p, comb_o = pop_p + off_p, np.array(pop_o + off_o)
+        frs, _ = nds(comb_o)
+        new_p, new_o = [], []
+        for fr in frs:
+            if len(new_p) + len(fr) <= N_POP:
+                for i in fr: new_p.append(comb_p[i]); new_o.append(comb_o[i])
+            else:
+                rem = N_POP - len(new_p); fcd = V3.crowding_distance(comb_o[fr])
+                for i in np.argsort(-fcd, kind='stable')[:rem]:
+                    new_p.append(comb_p[fr[i]]); new_o.append(comb_o[fr[i]])
+                break
+        pop_p, pop_o = new_p, new_o
+    return tracker
