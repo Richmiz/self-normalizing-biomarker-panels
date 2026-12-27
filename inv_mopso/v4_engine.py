@@ -655,3 +655,115 @@ def run_sn_nsga2(prep, init_panels, rng, budget=BUDGET):
                 break
         pop_p, pop_o = new_p, new_o
     return tracker
+
+
+def run_sn_inv_mopso_v4(prep, init_panels, rng, budget=BUDGET):
+    """Frozen Balance-Adaptive Self-Normalizing Inv-MOPSO v4."""
+    tracker = SNTracker(prep, budget=budget)
+    p_eff = prep['p_eff']
+    eff = prep['mean_eff']
+    pool = np.unique(np.concatenate([prep['pos_ranks'][:45], prep['neg_ranks'][:45], prep['anchor_ranks'][:20]]))
+    partners = prep['ratio_partners']
+
+    pos = np.zeros((N_POP, p_eff), dtype=np.float64)
+    vel = np.zeros((N_POP, p_eff), dtype=np.float64)
+    cur_p, cur_stab = [], []
+    pbest_pos = np.zeros((N_POP, p_eff), dtype=np.float64)
+    pbest_p, pbest_stab = [], []
+    pbest_o = np.zeros((N_POP, 3), dtype=np.float64)
+
+    for i, p in enumerate(init_panels):
+        (obj, _, stab), _ = tracker.evaluate(p)
+        pos[i, p] = 0.40 + 0.60 * stab + rng.uniform(-0.12, 0.12, size=len(p))
+        cur_p.append(p.copy()); cur_stab.append(stab.copy())
+        pbest_pos[i] = pos[i].copy(); pbest_p.append(p.copy())
+        pbest_o[i] = obj; pbest_stab.append(stab.copy())
+
+    while not tracker.done:
+        frac = min(1.0, tracker.evals / float(budget))
+        w_in = 0.70 - 0.35 * frac
+        arch = tracker.archive
+        arch_panels = list(arch.panels)
+        arch_objs = np.array(arch.objs)
+        arch_stabs = list(arch.stabs)
+        arch_cd = V3.crowding_distance(arch_objs)
+        # Knee-score tournament (gentle K_PEN)
+        lo = arch_objs.min(axis=0); hi = arch_objs.max(axis=0)
+        span = np.where((hi - lo) > 1e-6, hi - lo, 1.0)
+        norm = (arch_objs - lo) / span
+        dist_k = norm[:, 0] ** 2 + norm[:, 1] ** 2 + K_PEN * (norm[:, 2] ** 2)
+        if len(arch_objs) >= 3:
+            ks = arch_objs[:, 2]; ms = np.array(arch.mean_stabs, dtype=np.float64)
+            slope = np.cov(ks, ms, ddof=0)[0, 1] / np.var(ks) if np.std(ks) > 1e-6 else 0.0
+            resid = ms - (ms.mean() + slope * (ks - ks.mean()))
+            r_lo, r_hi = float(resid.min()), float(resid.max())
+            r_norm = (resid - r_lo) / ((r_hi - r_lo) if (r_hi - r_lo) > 1e-6 else 1.0)
+            dist_k = dist_k + 0.05 * ((1.0 - r_norm) ** 2)
+        arch_feats = np.unique(np.concatenate(arch_panels)) if arch_panels else pool
+
+        for i in range(N_POP):
+            if tracker.done: break
+            na = len(arch_panels)
+            if na == 1:
+                g_idx = 0
+            elif rng.random() < 0.70:
+                a_i, b_i = int(rng.integers(0, na)), int(rng.integers(0, na))
+                g_idx = a_i if dist_k[a_i] <= dist_k[b_i] else b_i
+            else:
+                a_i, b_i = int(rng.integers(0, na)), int(rng.integers(0, na))
+                g_idx = a_i if arch_cd[a_i] >= arch_cd[b_i] else b_i
+
+            g_panel, g_stab = arch_panels[g_idx], arch_stabs[g_idx]
+            active = np.union1d(np.union1d(cur_p[i], pbest_p[i]), g_panel)
+            g_vec = np.zeros(len(active), dtype=np.float64)
+            g_vec[np.searchsorted(active, g_panel)] = 0.40 + 0.60 * g_stab
+
+            vel[i] *= 0.50
+            r1, r2 = rng.random(len(active)), rng.random(len(active))
+            v_act = np.clip(w_in * (vel[i, active] * 2.0) + 1.4 * r1 * (pbest_pos[i, active] - pos[i, active]) + 1.4 * r2 * (g_vec - pos[i, active]), -0.80, 0.80)
+            vel[i, active] = v_act
+            pos[i] *= 0.92
+            pos[i, active] = np.clip(pos[i, active] + v_act, -0.50, 2.0)
+
+            if len(cur_p[i]) > K_MIN and rng.random() < 0.30:
+                wi = int(np.argmin(cur_stab[i]))
+                if cur_stab[i][wi] < 0.40:
+                    pos[i, cur_p[i][wi]] *= 0.50
+
+            sgn_mean = float(np.mean(np.sign(eff[cur_p[i]])))
+            if abs(sgn_mean) > 0.50 and rng.random() < 0.40:
+                opp = prep['neg_ranks'][:25] if sgn_mean > 0 else prep['pos_ranks'][:25]
+                fn = int(rng.choice(opp))
+                pos[i, fn] = max(pos[i, fn], 0.85 + rng.uniform(0.0, 0.15))
+            elif rng.random() < 0.25:
+                af = int(rng.choice(cur_p[i]))
+                cands = [int(c) for c in partners[af] if c not in cur_p[i]]
+                if cands:
+                    bf = int(rng.choice(cands))
+                    pos[i, af] = max(pos[i, af], 0.80)
+                    pos[i, bf] = max(pos[i, bf], 0.85 + rng.uniform(0.0, 0.15))
+            elif rng.random() < 0.20:
+                src = arch_feats if rng.random() < 0.50 else pool
+                fn = int(rng.choice(src))
+                pos[i, fn] = max(pos[i, fn], 0.75 + rng.uniform(0.0, 0.25))
+
+            kt = int(np.clip(len(g_panel) + int(rng.integers(-1, 3)), K_MIN, K_MAX))
+            cand = np.sort(np.argpartition(pos[i], -kt)[-kt:].astype(np.int32))
+            if cand.tobytes() in tracker.cache:
+                if na >= 2 and rng.random() < 0.50:
+                    other = arch_panels[int(rng.integers(0, na))]
+                    u = np.union1d(cand, other)
+                    cand = np.sort(rng.choice(u, size=min(kt, len(u)), replace=False).astype(np.int32))
+                cs = cur_stab[i] if np.array_equal(cand, cur_p[i]) else None
+                for _ in range(8):
+                    if cand.tobytes() not in tracker.cache: break
+                    cand = _mutate_sn(cand, rng, prep, balance_aware=True, archive_feats=arch_feats, stab=cs)
+                if cand.tobytes() not in tracker.cache:
+                    pos[i, cand] = np.maximum(pos[i, cand], 0.65)
+
+            (obj, _, stab), _ = tracker.evaluate(cand)
+            cur_p[i], cur_stab[i] = cand, stab
+            if V3.dominates(obj, pbest_o[i]) or (not V3.dominates(pbest_o[i], obj) and rng.random() < 0.50):
+                pbest_o[i], pbest_p[i], pbest_stab[i], pbest_pos[i] = obj, cand.copy(), stab.copy(), pos[i].copy()
+                pbest_pos[i, cand] = np.maximum(0.40 + 0.60 * stab, 0.20)
+    return tracker
