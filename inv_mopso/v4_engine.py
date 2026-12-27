@@ -370,3 +370,48 @@ class SNTracker:
     @property
     def done(self):
         return self.evals >= self.budget
+
+
+def balanced_signed_panel(prep, k=16):
+    corr = prep['corr']
+    half = k // 2
+    kept = []
+    for ranks in (prep['pos_ranks'], prep['neg_ranks']):
+        added = 0
+        for j in ranks:
+            j = int(j)
+            if j in kept: continue
+            if len(kept) == 0 or (corr[j, kept] < 0.80).all():
+                kept.append(j); added += 1
+            if added == half: break
+    for j in prep['abs_cons_ranks']:
+        if len(kept) == k: break
+        if int(j) not in kept: kept.append(int(j))
+    return np.sort(np.array(kept[:k], dtype=np.int32))
+
+
+def build_sn_init(prep, rng):
+    panels, seen = [], set()
+    def add(p):
+        p = np.sort(np.unique(np.asarray(p, dtype=np.int32)))
+        if len(p) < K_MIN or len(p) > K_MAX: return
+        k = p.tobytes()
+        if k not in seen: seen.add(k); panels.append(p)
+    for k in (6, 10, 14, 16):
+        add(balanced_signed_panel(prep, k))
+        add(V3.static_prune(prep['ranks'], prep['corr'], k))
+    for k in (8, 12, 16):
+        b = balanced_signed_panel(prep, k - 2)
+        anc = [int(a) for a in prep['anchor_ranks'] if a not in b][:2]
+        add(np.concatenate([b, anc]))
+    base = balanced_signed_panel(prep, 16)
+    pool = np.unique(np.concatenate([prep['pos_ranks'][:45], prep['neg_ranks'][:45], prep['anchor_ranks'][:30]]))
+    while len(panels) < N_POP:
+        k = int(rng.integers(K_MIN, K_MAX + 1))
+        keep_n = min(len(base), max(3, k - 3))
+        chosen = list(rng.choice(base, size=keep_n, replace=False))
+        while len(chosen) < k:
+            f = int(rng.choice(pool))
+            if f not in chosen: chosen.append(f)
+        add(chosen)
+    return panels[:N_POP]
