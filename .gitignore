@@ -1,0 +1,27 @@
+# Local inputs, fitted models, intermediate files and derived tables
+/data/
+/runs/
+/results/
+/supplementary/
+*.csv
+*.tsv
+*.npy
+*.npz
+*.gz
+*.parquet
+*.zip
+*.pkl
+*.joblib
+*.log
+.env*
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ipynb_checkpoints/
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+*.pem
+*.key
